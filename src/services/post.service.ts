@@ -41,20 +41,29 @@ export class PostService {
     if (filter === "video") {
       query.mediaType = "video";
     } else if (filter === "saved") {
-      // For saved posts, we need to check if current user has saved these posts
+      // Saved posts are private: only the profile owner can see them, and the
+      // list contains every post they saved, regardless of who authored it.
       if (!currentUserId) {
         throw new Error("Authentication required for saved posts");
       }
-      query.savedBy = new Types.ObjectId(currentUserId);
+      if (currentUserId.toString() !== userId.toString()) {
+        throw new Error("You can only view your own saved posts");
+      }
+      query = { savedBy: new Types.ObjectId(currentUserId) };
     }
 
     // Get total count
     const total = await Post.countDocuments(query);
 
     // Get paginated posts
+    // Saved posts may belong to other users, so include the author info
+    const isSaved = filter === "saved";
     const posts = await Post.find(query)
       .select(
-        "image video mediaType likes comments caption createdAt likedBy savedBy",
+        `${isSaved ? "userId " : ""}image video mediaType likes comments caption createdAt likedBy savedBy`,
+      )
+      .populate(
+        isSaved ? [{ path: "userId", select: "username fullName profilePicture" }] : [],
       )
       .sort({ createdAt: -1 })
       .limit(limit)
