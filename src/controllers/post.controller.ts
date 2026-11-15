@@ -115,6 +115,9 @@ export class PostController {
       if (error.message === "Authentication required for saved posts") {
         return sendError(res, 401, "Unauthorized");
       }
+      if (error.message === "You can only view your own saved posts") {
+        return sendError(res, 403, "You can only view your own saved posts");
+      }
       return sendError(res, 500, error.message);
     }
   }

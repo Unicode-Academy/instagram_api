@@ -993,6 +993,12 @@ Content-Type: multipart/form-data
         <code>filter</code> (optional): &quot;all&quot; | &quot;video&quot; |
         &quot;saved&quot; (default: &quot;all&quot;)
       </li>
+      <li>
+        <code>filter=saved</code>: trả về tất cả bài viết mà user đang đăng nhập
+        đã lưu (của bất kỳ tác giả nào, kèm thông tin tác giả trong
+        <code>userId</code>). Chỉ xem được khi <code>userId</code> là chính mình
+        (401 nếu chưa đăng nhập, 403 nếu xem của người khác).
+      </li>
       <li><code>limit</code> (optional): Số posts mỗi trang (default: 20)</li>
       <li><code>offset</code> (optional): Pagination offset (default: 0)</li>
     </ul>
