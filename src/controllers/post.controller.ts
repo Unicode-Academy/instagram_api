@@ -207,6 +207,8 @@ export class PostController {
 
       const postData = {
         ...post.toObject(),
+        // Derive like count from likedBy (source of truth)
+        likes: post.likedBy?.length || 0,
         comments: formattedComments,
         totalComments: post.comments,
         isLiked: userIdStr ? likedByStrs.includes(userIdStr) : false,

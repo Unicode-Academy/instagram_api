@@ -2,6 +2,17 @@ import Post from "../models/Post";
 import { User } from "../models/User";
 import { Types } from "mongoose";
 
+/**
+ * Number of likes is derived from `likedBy` (source of truth).
+ * The stored `likes` counter can drift (race conditions, legacy data),
+ * so never trust it directly when returning data.
+ */
+const countLikes = (post: any): number =>
+  Array.isArray(post?.likedBy) ? post.likedBy.length : 0;
+
+/** Aggregation expression: size of likedBy (null-safe) */
+const likedBySizeExpr = { $size: { $ifNull: ["$likedBy", []] } };
+
 export class PostService {
   /**
    * Get user's posts with filters
@@ -64,6 +75,7 @@ export class PostService {
 
       return {
         ...post,
+        likes: countLikes(post),
         isLiked: currentUserIdStr
           ? likedByStrs.includes(currentUserIdStr)
           : false,
@@ -96,7 +108,7 @@ export class PostService {
         $facet: {
           totalPosts: [{ $count: "count" }],
           videoPosts: [{ $match: { mediaType: "video" } }, { $count: "count" }],
-          totalLikes: [{ $group: { _id: null, total: { $sum: "$likes" } } }],
+          totalLikes: [{ $group: { _id: null, total: { $sum: likedBySizeExpr } } }],
           totalComments: [
             { $group: { _id: null, total: { $sum: "$comments" } } },
           ],
@@ -150,6 +162,7 @@ export class PostService {
 
       return {
         ...post,
+        likes: countLikes(post),
         isLiked: userIdStr ? likedByStrs.includes(userIdStr) : false,
         isSaved: userIdStr ? savedByStrs.includes(userIdStr) : false,
       };
@@ -185,7 +198,7 @@ export class PostService {
       {
         $addFields: {
           engagementScore: {
-            $add: ["$likes", { $multiply: ["$comments", 2] }],
+            $add: [likedBySizeExpr, { $multiply: ["$comments", 2] }],
           },
         },
       },
@@ -251,7 +264,7 @@ export class PostService {
         image: post.image,
         video: post.video,
         mediaType: post.mediaType,
-        likes: post.likes,
+        likes: countLikes(post),
         comments: post.comments,
         caption: post.caption,
         createdAt: post.createdAt,
@@ -344,67 +357,71 @@ export class PostService {
 
   /**
    * Toggle like a post (like if not liked, unlike if already liked)
+   *
+   * Done in a single atomic pipeline update so concurrent requests
+   * (double tap, retries) can't make `likes` drift from `likedBy`.
+   * `likes` is always recomputed as the size of `likedBy`.
    */
   async likePost(postId: string, userId: string) {
-    const post = await Post.findById(postId);
+    const userIdObj = new Types.ObjectId(userId);
+    const likedBy = { $ifNull: ["$likedBy", []] };
 
-    if (!post) {
+    const updatedPost = await Post.findByIdAndUpdate(
+      postId,
+      [
+        {
+          $set: {
+            likedBy: {
+              $cond: [
+                { $in: [userIdObj, likedBy] },
+                { $setDifference: [likedBy, [userIdObj]] },
+                { $setUnion: [likedBy, [userIdObj]] },
+              ],
+            },
+          },
+        },
+        { $set: { likes: likedBySizeExpr } },
+      ],
+      { new: true },
+    );
+
+    if (!updatedPost) {
       throw new Error("Post not found");
     }
 
-    const userIdObj = new Types.ObjectId(userId);
-    const hasLiked = post.likedBy.some((id) => id.equals(userIdObj));
-
-    if (hasLiked) {
-      // Unlike
-      const updatedPost = await Post.findByIdAndUpdate(
-        postId,
-        {
-          $pull: { likedBy: userIdObj },
-          $inc: { likes: -1 },
-        },
-        { new: true },
-      );
-      return { ...updatedPost?.toObject(), isLiked: false };
-    } else {
-      // Like
-      const updatedPost = await Post.findByIdAndUpdate(
-        postId,
-        {
-          $addToSet: { likedBy: userIdObj },
-          $inc: { likes: 1 },
-        },
-        { new: true },
-      );
-      return { ...updatedPost?.toObject(), isLiked: true };
-    }
+    const isLiked = updatedPost.likedBy.some((id) => id.equals(userIdObj));
+    return { ...updatedPost.toObject(), isLiked };
   }
 
   /**
    * Unlike a post (check if user has liked before unliking)
    */
   async unlikePost(postId: string, userId: string) {
-    const post = await Post.findById(postId);
-
-    if (!post) {
-      throw new Error("Post not found");
-    }
-
     const userIdObj = new Types.ObjectId(userId);
-    const hasLiked = post.likedBy.some((id) => id.equals(userIdObj));
 
-    if (!hasLiked) {
-      throw new Error("You have not liked this post");
-    }
-
-    const updatedPost = await Post.findByIdAndUpdate(
-      postId,
-      {
-        $pull: { likedBy: userIdObj },
-        $inc: { likes: -1 },
-      },
+    // Atomic: only matches when the user is currently in likedBy
+    const updatedPost = await Post.findOneAndUpdate(
+      { _id: postId, likedBy: userIdObj },
+      [
+        {
+          $set: {
+            likedBy: {
+              $setDifference: [{ $ifNull: ["$likedBy", []] }, [userIdObj]],
+            },
+          },
+        },
+        { $set: { likes: likedBySizeExpr } },
+      ],
       { new: true },
     );
+
+    if (!updatedPost) {
+      const exists = await Post.exists({ _id: postId });
+      if (!exists) {
+        throw new Error("Post not found");
+      }
+      throw new Error("You have not liked this post");
+    }
 
     return updatedPost;
   }
